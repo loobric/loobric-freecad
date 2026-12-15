@@ -102,6 +102,19 @@ The suite currently has 81 tests across six files:
 
 Run the test count yourself rather than trusting this number after changes.
 
+### Integration check under FreeCADCmd
+
+`tests/freecad/check_multistore.py` checks the multistore mode against a real
+FreeCAD build that has PR #32044. Pytest does not collect it. Use a temporary
+user home, so that the preference changes do not go into your own
+configuration:
+
+```bash
+FREECAD_USER_HOME=$(mktemp -d) <build>/bin/FreeCADCmd tests/freecad/check_multistore.py
+```
+
+The last line of the output is `RESULT: <n> checks, <k> failed`.
+
 ## Testing the addon in FreeCAD
 
 1. Install the addon (clone into `Mod`, or symlink for development).

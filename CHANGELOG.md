@@ -3,6 +3,34 @@
 All notable changes to **loobric-freecad** (the FreeCAD CAM client for Loobric) are
 recorded here. This project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- **Multistore mode for the asset store** (FreeCAD with PR #32044,
+  milestone 27.1). When the multistore asset API is present (detected by
+  feature, not by version), store mode does not replace the `"local"`
+  store. It registers its own store, `loobric`:
+  - The search order becomes `loobric` first, then the prior order. A
+    server copy wins a collision; local and stock tools stay visible behind
+    it.
+  - The write store becomes `loobric`, so a new tool goes to the server.
+    Shape and holder writes still go to the local store.
+  - The store answers only toolbits and libraries on reads. Shapes,
+    holders and machines resolve from `local` / `builtin`.
+  - After each reconcile, the store announces each changed tool through
+    `notify_asset_changed()`, so open tool browsers refresh.
+  - Deactivation removes `loobric` from the search order and restores the
+    prior write store. A write store that you changed while Loobric was
+    active stays as you set it.
+- `multistore.py`: the pure helpers for this mode (feature detection,
+  preference changes, mirror snapshots).
+- `tests/freecad/check_multistore.py`: an integration check that runs under
+  `FreeCADCmd`.
+
+### Unchanged
+- On FreeCAD releases without the API, the store replaces `"local"` as
+  before. This mode is in maintenance only.
+
 ## [0.7.0] — 2026-08-16
 
 Cutting data presets, slice 2 (server ≥ 0.13.0; loobric-server
