@@ -190,10 +190,15 @@ feature (`multistore.has_multistore_api()`). When the API is present:
   thread.
 - Deactivation removes `loobric` from the search order, restores the prior
   write store, and removes the store from `cam_assets.stores`. A write store
-  that the user changed while Loobric was active is kept. A crash leaves
+  that the user changed while Loobric was active is kept.
+- Activation and deactivation announce every mirrored tool, so an open
+  browser refreshes.
+- When FreeCAD exits, `storemode` restores the preferences first
+  (`aboutToQuit`), because FreeCAD saves them on exit. A crash leaves
   `loobric` in the preferences; FreeCAD then skips the store on reads and
-  fails writes loudly. The next activation does not record `loobric` as the
-  prior write store.
+  fails writes loudly. The addon repairs this when the CAM workbench starts
+  (`assetstore.release_leftover_preferences()`). The prior write store is not
+  known then, so it becomes `local`.
 
 Without the API, the store replaces `"local"` as described above. That mode
 is in maintenance only, and goes when the minimum FreeCAD has the API.

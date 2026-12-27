@@ -114,6 +114,8 @@ FREECAD_USER_HOME=$(mktemp -d) <build>/bin/FreeCADCmd tests/freecad/check_multis
 ```
 
 The last line of the output is `RESULT: <n> checks, <k> failed`.
+`tests/freecad/check_multistore_lifecycle.py` checks activation, application
+exit and the repair after a crash. Run it in the same way.
 
 ## Testing the addon in FreeCAD
 

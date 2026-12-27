@@ -118,6 +118,11 @@ existing local tools so you choose what gets imported. To try it for a single
 session instead, use the **Loobric asset store (experimental)** command in
 the CAM menu. On FreeCAD 1.0 everything below works as before.
 
+On FreeCAD versions with the multistore asset API (27.1 development builds
+from December 2026), Loobric is a separate tool store. Your local tools stay
+in the list and show a `local` badge. New and edited tools are saved to
+Loobric. Older versions show only the Loobric tools while store mode is on.
+
 ### Sync
 
 The one place tools move between FreeCAD and the server. It shows a tree of every

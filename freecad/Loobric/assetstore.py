@@ -372,6 +372,35 @@ def _announce_asset_changed(asset_type, asset_id, action):
         action)
 
 
+# The store came into or left the search order: every mirrored tool appears or
+# disappears at once, and no reconcile announces that. Tell open browsers.
+def _announce_all(store, action):
+    for asset_type, asset_id in multistore.tool_snapshot(store._base_dir):
+        _announce_asset_changed(asset_type, asset_id, action)
+
+
+# Give the search order and the write store back to FreeCAD. deactivate() uses
+# this, and so does the application-quit hook in storemode: FreeCAD saves its
+# preferences on exit, and a saved write store "loobric" would make every tool
+# save fail in the next session until the store is active again.
+def restore_preferences():
+    global _prior_write_store
+    if not isinstance(_active_store, MultistoreLoobricAssetStore):
+        return
+    from Path import Preferences
+    multistore.deactivate_preferences(Preferences, _prior_write_store)
+    _prior_write_store = None
+
+
+# Repair preferences that a crashed session left behind. Returns True when
+# something was repaired; does nothing while the store is active or starting.
+def release_leftover_preferences():
+    if _active_store is not None or _activating or not multistore_available():
+        return False
+    from Path import Preferences
+    return multistore.release_leftovers(Preferences)
+
+
 def begin_activation():
     """Claim the activation slot and show ``activating`` to status UIs.
 
@@ -498,6 +527,7 @@ def complete(prepared, log=lambda msg: None):
         # order and the write store make the native UI use it
         from Path import Preferences
         _prior_write_store = multistore.activate_preferences(Preferences)
+        _announce_all(store, "created")
     _set_state(status="idle", read_only=store.read_only, owns_sync=owns_sync,
                held=len(summary["held"]) if summary else 0,
                last_summary=summary)
@@ -506,8 +536,11 @@ def complete(prepared, log=lambda msg: None):
             store._base_dir, available_shapes(), log=log):
         pass                                        # logged by missing_shapes
 
-    log("Loobric asset store active%s — FreeCAD's tool library is now "
-        "served from the server mirror at %s"
+    log(("Loobric asset store active%s — store 'loobric' is first in the "
+         "search order and is the write store; mirror: %s"
+         if isinstance(store, MultistoreLoobricAssetStore) else
+         "Loobric asset store active%s — FreeCAD's tool library is now "
+         "served from the server mirror at %s")
         % (" (read-only key)" if store.read_only else "", store._base_dir))
     return summary
 
@@ -528,7 +561,7 @@ def activate(client, log=lambda msg: None):
 
 def deactivate(log=lambda msg: None):
     """Restore the original local FileStore. The mirror is left in place."""
-    global _active_store, _worker, _lock, _prior_write_store
+    global _active_store, _worker, _lock
     if _active_store is None:
         return
     if _worker is not None:
@@ -538,17 +571,19 @@ def deactivate(log=lambda msg: None):
         _lock.release()
         _lock = None
     if isinstance(_active_store, MultistoreLoobricAssetStore):
-        from Path import Preferences
-        multistore.deactivate_preferences(Preferences, _prior_write_store)
-        _prior_write_store = None
+        restore_preferences()
         camassets.cam_assets.stores.pop(multistore.STORE_NAME, None)
+        _announce_all(_active_store, "deleted")
+        message = ("Loobric asset store deactivated — the search order and "
+                   "the write store are restored")
     else:
         camassets.cam_assets.register_store(camassets.user_asset_store)
+        message = ("Loobric asset store deactivated — FreeCAD's own local "
+                   "tool directory is back")
     _active_store = None
     _set_state(status="inactive", held=0, read_only=False, owns_sync=True,
                last_summary=None)
-    log("Loobric asset store deactivated — FreeCAD's own local tool "
-        "directory is back")
+    log(message)
 
 
 def refresh(log=lambda msg: None):

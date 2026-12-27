@@ -114,6 +114,19 @@ def deactivate_preferences(preferences, prior, name=STORE_NAME):
                                name))
 
 
+
+# Remove a `name` that an earlier session left in the preferences (a crash
+# skips deactivation). Call only while the store is NOT active. Returns True
+# when something was repaired. The prior write store is not known any more,
+# so the upstream default replaces it.
+def release_leftovers(preferences, name=STORE_NAME):
+    if (name not in preferences.getAssetStoreSearchOrder()
+            and preferences.getAssetStoreWriteStore() != name):
+        return False
+    deactivate_preferences(preferences, None, name)
+    return True
+
+
 # -- change announcements -----------------------------------------------------
 
 def _layout():
