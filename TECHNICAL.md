@@ -75,7 +75,8 @@ imports, so the bulk of the addon runs headless under pytest.
 | `mirrorsync.py` | Unattended sync policy for the asset store: a refresh applies every unambiguous direction (deletions propagate, via `.trash/` with retention); only conflicts are held for the Sync window. Also: per-server mirror keying, read-only policy, missing-shape detection | No |
 | `mirrorlock.py` | The mirror's sync-ownership lock: one FreeCAD instance reconciles, others ride along; a crashed owner's lock is stolen via PID + heartbeat staleness | No |
 | `syncworker.py` | The one background worker: debounced pushes (~5 s), periodic pulls (~10 min), immediate manual refresh — store calls never do HTTP on the GUI thread | No |
-| `assetstore.py` | `LoobricAssetStore`, swapped in as the CAM asset system's `"local"` store (FreeCAD 1.1+): tool bits/libraries served from a server-reconciled mirror, everything else delegated to the real FileStore; activation split into thread-safe `prepare()` (key introspection → read-only mode, lock, initial reconcile) and GUI-thread `complete()` (worker, store swap), plus the state the status UI renders | FreeCAD (no Qt) |
+| `assetstore.py` | `LoobricAssetStore`, swapped in as the CAM asset system's `"local"` store (FreeCAD 1.1+): tool bits/libraries served from a server-reconciled mirror, everything else delegated to the real FileStore; `MultistoreLoobricAssetStore`, registered as `"loobric"` when FreeCAD has the multistore API; activation split into thread-safe `prepare()` (key introspection → read-only mode, lock, initial reconcile) and GUI-thread `complete()` (worker, store swap or registration), plus the state the status UI renders | FreeCAD (no Qt) |
+| `multistore.py` | Multistore-mode helpers: feature detection of the API, the search-order and write-store changes on activate/deactivate, and the mirror snapshot diff that names the assets to announce through `notify_asset_changed` | No |
 | `statuscolor.py` | State snapshot → toolbar icon color (green in sync / yellow activating-syncing / red held / gray offline; held outranks all) + SVG tinting | No |
 | `storemode.py` | Store-mode orchestration: the opt-in preference, auto-activation on CAM workbench activation (after camassets setup), non-blocking activation (prepare on a background thread, completion trampolined to the GUI thread), the one-time import review | Yes |
 | `LoobricStatusWidget.py` | The status UI: the status-bar widget (starting / idle / syncing / N held / offline + read-only and ride-along badges; click-through to the filtered Sync window) and the toolbar-button status coloring | Yes |
@@ -163,6 +164,44 @@ Not synced: custom shape `.fcstd` contents (missing shapes are named in the
 log after a pull; shape blob sync is the designed follow-up — loobric-server
 #45). FreeCAD 1.0 has no asset system: the addon degrades to the classic
 explicit Sync window.
+
+### Multistore mode (0.8.0, FreeCAD with PR #32044)
+
+FreeCAD main (milestone 27.1) lets an addon register its own asset store.
+Reads search the stores in the order of the `AssetStoreSearchOrder`
+preference; the first store wins for one asset id. Writes go to the
+`AssetStoreWriteStore` preference. `assetstore.prepare()` detects this API by
+feature (`multistore.has_multistore_api()`). When the API is present:
+
+- The store registers as `loobric` (`MultistoreLoobricAssetStore`). The
+  `"local"` store stays the stock FileStore.
+- The search order becomes `loobric,<prior order>` and the write store
+  becomes `loobric`. A server copy shadows a local or stock tool with the
+  same id. Local-only tools stay visible, with the `local` badge.
+- The store answers only `toolbit` and `toolbitlibrary` on reads. For all
+  other types it is empty, so shapes, holders and machines resolve from
+  `local` and `builtin` with the correct attribution.
+- FreeCAD sends every write without an explicit store to the write store.
+  Shape and holder writes therefore arrive at `loobric`, and the store
+  sends them to the local FileStore.
+- Each reconcile compares a content snapshot of the mirror before and after
+  the pass. Each created, updated or deleted tool is announced through
+  `cam_assets.notify_asset_changed("loobric", uri, action)`, from the worker
+  thread.
+- Deactivation removes `loobric` from the search order, restores the prior
+  write store, and removes the store from `cam_assets.stores`. A write store
+  that the user changed while Loobric was active is kept.
+- Activation and deactivation announce every mirrored tool, so an open
+  browser refreshes.
+- When FreeCAD exits, `storemode` restores the preferences first
+  (`aboutToQuit`), because FreeCAD saves them on exit. A crash leaves
+  `loobric` in the preferences; FreeCAD then skips the store on reads and
+  fails writes loudly. The addon repairs this when the CAM workbench starts
+  (`assetstore.release_leftover_preferences()`). The prior write store is not
+  known then, so it becomes `local`.
+
+Without the API, the store replaces `"local"` as described above. That mode
+is in maintenance only, and goes when the minimum FreeCAD has the API.
 
 ## FreeCAD file format notes
 

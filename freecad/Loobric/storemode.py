@@ -139,10 +139,16 @@ def _offer_import_review(mirror):
     window.raise_()
 
 
-def _summary_text(summary):
-    lines = ["FreeCAD's tool library is now served from Loobric.",
-             "Sync runs in the background — the status-bar widget shows "
-             "its state."]
+def _summary_text(summary, multistore=False):
+    if multistore:
+        lines = ["Loobric tools are now in FreeCAD's tool library.",
+                 "New and edited tools are saved to Loobric. Tools that are "
+                 "only on this computer stay in the list with the 'local' "
+                 "badge."]
+    else:
+        lines = ["FreeCAD's tool library is now served from Loobric."]
+    lines.append("Sync runs in the background — the status-bar widget shows "
+                 "its state.")
     if isinstance(summary, dict):
         lines += ["",
                   "Initial reconcile: %d downloaded, %d uploaded, "
@@ -159,10 +165,37 @@ def _summary_text(summary):
             lines += ["  • %s" % h for h in held]
         for err in summary["errors"] + summary["plan_errors"]:
             lines.append("  ! %s" % err)
-    lines += ["", "Reopen the tool library dock to see the refreshed "
-                  "content. Run the asset-store command again to switch "
-                  "back."]
+    if multistore:
+        lines += ["", "Run the asset-store command again to remove the "
+                      "Loobric tools from the list."]
+    else:
+        lines += ["", "Reopen the tool library dock to see the refreshed "
+                      "content. Run the asset-store command again to switch "
+                      "back."]
     return "\n".join(lines)
+
+
+def _deactivated_text(multistore=False):
+    if not multistore:
+        return ("Loobric asset store deactivated.\n\nFreeCAD's own local "
+                "tool directory is serving the tool library again.")
+    from Path import Preferences
+    return ("Loobric asset store deactivated.\n\nThe Loobric tools are no "
+            "longer in the tool library. New tools are saved to the '%s' "
+            "store." % Preferences.getAssetStoreWriteStore())
+
+
+_quit_hooked = False
+
+
+# FreeCAD saves its preferences on exit: give the search order and the write
+# store back first (see assetstore.restore_preferences).
+def _hook_quit(assetstore):
+    global _quit_hooked
+    if not _quit_hooked:
+        QtGui.QApplication.instance().aboutToQuit.connect(
+            assetstore.restore_preferences)
+        _quit_hooked = True
 
 
 def _activation_done(prepared, interactive):
@@ -171,10 +204,13 @@ def _activation_done(prepared, interactive):
         from freecad.Loobric import assetstore
     except ImportError:
         import assetstore
+    _hook_quit(assetstore)
     summary = assetstore.complete(prepared, log=_log)
     _offer_import_review(assetstore.active_tools_dir())
     if interactive:
-        QtGui.QMessageBox.information(None, "Loobric", _summary_text(summary))
+        QtGui.QMessageBox.information(
+            None, "Loobric",
+            _summary_text(summary, assetstore.multistore_available()))
 
 
 def _activation_failed(error, interactive):
@@ -232,11 +268,11 @@ def activate_store(interactive=False):
         return True
 
     # camassets setup FIRST: an empty local store gets its stock seeding
-    # done before the swap, so it can never be pushed to the server. Local
+    # done before the store starts, so it can never be pushed. Local
     # disk only — cheap enough to stay on the GUI thread.
     from Path.Tool import camassets
     try:
-        camassets.ensure_assets_initialized()
+        camassets.ensure_assets_initialized(camassets.cam_assets)
     except Exception as e:                           # noqa: BLE001
         _log("camassets setup: %s (continuing)" % e)
 
@@ -290,12 +326,19 @@ def auto_activate(workbench_name):
     try:
         if "CAM" not in str(workbench_name):
             return
-        if not store_available() or not enabled_in_config():
+        if not store_available():
             return
         try:
             from freecad.Loobric import assetstore
         except ImportError:
             import assetstore
+        # also when store mode is off: a crashed session can leave the
+        # write store on "loobric", and then no tool can be saved
+        if assetstore.release_leftover_preferences():
+            _log("restored the asset-store preferences that an earlier "
+                 "session left behind")
+        if not enabled_in_config():
+            return
         if assetstore.is_active():
             return
         activate_store(interactive=False)

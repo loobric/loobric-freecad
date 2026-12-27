@@ -361,9 +361,9 @@ class LoobricAssetStoreCommand:
         return {
             'Pixmap': icon_path if os.path.exists(icon_path) else '',
             'MenuText': 'Loobric asset store (experimental)',
-            'ToolTip': "Toggle serving FreeCAD's tool library from the "
-                       "Loobric server (via a background-synced local "
-                       "mirror). Experimental; requires FreeCAD 1.1.",
+            'ToolTip': "Show and edit the tools of the Loobric server in "
+                       "FreeCAD's tool library (sync runs in the "
+                       "background). Experimental; requires FreeCAD 1.1.",
         }
 
     def IsActive(self):
@@ -386,8 +386,7 @@ class LoobricAssetStoreCommand:
             storemode.deactivate_store()
             QtGui.QMessageBox.information(
                 None, "Loobric",
-                "Loobric asset store deactivated.\n\nFreeCAD's own local "
-                "tool directory is serving the tool library again.")
+                storemode._deactivated_text(assetstore.multistore_available()))
             return
 
         # Activation runs in the background (the initial fill can be a full

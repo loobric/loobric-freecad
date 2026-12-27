@@ -3,6 +3,59 @@
 All notable changes to **loobric-freecad** (the FreeCAD CAM client for Loobric) are
 recorded here. This project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+## [0.8.0] — 2026-12-27
+
+Loobric becomes its own asset store on FreeCAD versions that have the
+multistore API.
+
+### Added
+- **Multistore mode for the asset store** (FreeCAD with PR #32044,
+  milestone 27.1). When the multistore asset API is present (detected by
+  feature, not by version), store mode does not replace the `"local"`
+  store. It registers its own store, `loobric`:
+  - The search order becomes `loobric` first, then the prior order. A
+    server copy wins a collision; local and stock tools stay visible behind
+    it.
+  - The write store becomes `loobric`, so a new tool goes to the server.
+    Shape and holder writes still go to the local store.
+  - The store answers only toolbits and libraries on reads. Shapes,
+    holders and machines resolve from `local` / `builtin`.
+  - After each reconcile, the store announces each changed tool through
+    `notify_asset_changed()`, so open tool browsers refresh.
+  - Deactivation removes `loobric` from the search order and restores the
+    prior write store. A write store that you changed while Loobric was
+    active stays as you set it.
+- `multistore.py`: the pure helpers for this mode (feature detection,
+  preference changes, mirror snapshots).
+- `tests/freecad/check_multistore.py`: an integration check that runs under
+  `FreeCADCmd`.
+- `tests/freecad/check_multistore_lifecycle.py`: the same type of check for
+  activation, application exit and a crash.
+
+### Changed
+- The messages and the tooltip of the asset-store command agree with the
+  active mode. In multistore mode they do not say that Loobric replaces the
+  local tool directory.
+
+### Fixed
+- **Exit while the store was active** left `loobric` as the write store in
+  the FreeCAD preferences. In the next session, FreeCAD could not save a tool
+  until the store was active again. FreeCAD now gets its preferences back
+  before it exits. After a crash, the addon repairs them when the CAM
+  workbench starts, also when store mode is off.
+- **An open tool browser did not refresh** when the store became active
+  without mirror changes, or when it was deactivated. The store now announces
+  its tools in both cases (multistore mode).
+- **The CAM asset setup before activation did not run**: the call had no
+  asset manager argument, and the error went only to the log. This applied to
+  both modes.
+
+### Unchanged
+- On FreeCAD releases without the API, the store replaces `"local"` as
+  before. This mode is in maintenance only.
+
 ## [0.7.0] — 2026-08-16
 
 Cutting data presets, slice 2 (server ≥ 0.13.0; loobric-server

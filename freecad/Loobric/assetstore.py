@@ -36,6 +36,13 @@ How it works:
   ``.fcm`` pass-through is PERMANENT policy: a FreeCAD machine config
   (post/kinematics) is a different concept from a Loobric Machine and the
   store must never touch it.
+
+Multistore mode (0.8.0): when FreeCAD has the multistore asset API
+(PR #32044, detected by feature — :mod:`multistore`), the store does NOT
+replace ``"local"``. It registers as ``"loobric"``, goes first in the search
+order, and becomes the write store (:class:`MultistoreLoobricAssetStore`).
+The swap-as-``"local"`` mode above stays for FreeCAD releases without the
+API, in maintenance only.
 """
 
 import pathlib
@@ -44,11 +51,12 @@ from Path.Tool import camassets
 from Path.Tool.assets import FileStore
 
 try:
-    from freecad.Loobric import mirrorlock, mirrorsync, syncworker
+    from freecad.Loobric import mirrorlock, mirrorsync, multistore, syncworker
     from freecad.Loobric.client import LoobricError
 except ImportError:                      # flat/dev layout
     import mirrorlock
     import mirrorsync
+    import multistore
     import syncworker
     from client import LoobricError
 
@@ -192,12 +200,84 @@ class LoobricAssetStore(FileStore):
                   "next sync pass; a copy is in the mirror's trash" % uri)
 
 
+class MultistoreLoobricAssetStore(LoobricAssetStore):
+    """The ``"loobric"``-named store for FreeCAD's multistore API.
+
+    Assumptions (see :mod:`multistore`):
+
+    - The search order is ``loobric`` first, then the prior stores. So this
+      store answers ONLY tool asset types on reads: for every other type it
+      is empty, and the search order resolves shapes, holders and machines
+      from ``local`` / ``builtin``. Delegating those reads (as the legacy
+      store does) would attribute local shapes to ``loobric``.
+    - ``loobric`` is the write store, so FreeCAD sends every write without
+      an explicit store here — also shapes and holders. Those writes still
+      go to the wrapped local FileStore (inherited from
+      :class:`LoobricAssetStore`), where the search order finds them.
+    - After each reconcile, the tool assets that changed in the mirror are
+      announced through ``announce(asset_type, asset_id, action)`` —
+      ``notify_asset_changed`` on the manager — so open browsers refresh.
+      An announce failure never fails the reconcile.
+    """
+
+    def __init__(self, base_dir, fallback, client, log=lambda msg: None,
+                 read_only=False, notify=lambda: None,
+                 announce=lambda asset_type, asset_id, action: None):
+        super().__init__(base_dir, fallback, client, log=log,
+                         read_only=read_only, notify=notify)
+        self.name = multistore.STORE_NAME
+        self._announce = announce
+
+    def reconcile(self):
+        before = multistore.tool_snapshot(self._base_dir)
+        summary = LoobricAssetStore.reconcile(self)
+        changes = multistore.snapshot_changes(
+            before, multistore.tool_snapshot(self._base_dir))
+        for asset_type, asset_id, action in changes:
+            try:
+                self._announce(asset_type, asset_id, action)
+            except Exception as e:      # noqa: BLE001 — UI must not kill sync
+                self._log("refresh notice for %s '%s' failed: %s"
+                          % (asset_type, asset_id, e))
+        return summary
+
+    # -- reads: tool asset types only; the search order does the rest ------
+
+    async def get(self, uri):
+        if uri.asset_type in TOOL_ASSET_TYPES:
+            return await FileStore.get(self, uri)
+        raise FileNotFoundError("%s is not a Loobric asset" % uri)
+
+    async def exists(self, uri):
+        if uri.asset_type in TOOL_ASSET_TYPES:
+            return await FileStore.exists(self, uri)
+        return False
+
+    async def list_versions(self, uri):
+        if uri.asset_type in TOOL_ASSET_TYPES:
+            return await FileStore.list_versions(self, uri)
+        return []
+
+    async def list_assets(self, asset_type=None, limit=None, offset=None):
+        if asset_type is None or asset_type in TOOL_ASSET_TYPES:
+            return await FileStore.list_assets(self, asset_type, limit, offset)
+        return []
+
+    async def is_empty(self, asset_type=None):
+        # Tool types never report empty (see LoobricAssetStore.is_empty);
+        # every other type is genuinely absent from this store.
+        if asset_type is None or asset_type in TOOL_ASSET_TYPES:
+            return False
+        return True
+
+
 # -- activation ---------------------------------------------------------------
 
 _active_store = None
 _worker = None
 _lock = None
 _activating = False
+_prior_write_store = None                # multistore mode: restored on deactivate
 _state = {"status": "inactive", "held": 0, "read_only": False,
           "owns_sync": True, "last_summary": None}
 _state_listeners = []
@@ -277,6 +357,50 @@ def available_shapes():
     return names
 
 
+def multistore_available():
+    """Whether this FreeCAD has the multistore asset API (by feature)."""
+    from Path import Preferences
+    return multistore.has_multistore_api(camassets.cam_assets, Preferences)
+
+
+def _announce_asset_changed(asset_type, asset_id, action):
+    """Tell the CAM asset manager (and so open browsers) that a reconcile
+    changed a ``loobric`` asset. Called on the worker thread; the manager's
+    observers trampoline to the GUI thread themselves."""
+    camassets.cam_assets.notify_asset_changed(
+        multistore.STORE_NAME, multistore.asset_uri(asset_type, asset_id),
+        action)
+
+
+# The store came into or left the search order: every mirrored tool appears or
+# disappears at once, and no reconcile announces that. Tell open browsers.
+def _announce_all(store, action):
+    for asset_type, asset_id in multistore.tool_snapshot(store._base_dir):
+        _announce_asset_changed(asset_type, asset_id, action)
+
+
+# Give the search order and the write store back to FreeCAD. deactivate() uses
+# this, and so does the application-quit hook in storemode: FreeCAD saves its
+# preferences on exit, and a saved write store "loobric" would make every tool
+# save fail in the next session until the store is active again.
+def restore_preferences():
+    global _prior_write_store
+    if not isinstance(_active_store, MultistoreLoobricAssetStore):
+        return
+    from Path import Preferences
+    multistore.deactivate_preferences(Preferences, _prior_write_store)
+    _prior_write_store = None
+
+
+# Repair preferences that a crashed session left behind. Returns True when
+# something was repaired; does nothing while the store is active or starting.
+def release_leftover_preferences():
+    if _active_store is not None or _activating or not multistore_available():
+        return False
+    from Path import Preferences
+    return multistore.release_leftovers(Preferences)
+
+
 def begin_activation():
     """Claim the activation slot and show ``activating`` to status UIs.
 
@@ -335,8 +459,14 @@ def prepare(client, log=lambda msg: None):
         import atexit
         atexit.register(lock.release)
 
-    store = LoobricAssetStore(base, camassets.user_asset_store, client,
-                              log=log, read_only=bool(read_only))
+    use_multistore = multistore_available()
+    if use_multistore:
+        store = MultistoreLoobricAssetStore(
+            base, camassets.user_asset_store, client, log=log,
+            read_only=bool(read_only), announce=_announce_asset_changed)
+    else:
+        store = LoobricAssetStore(base, camassets.user_asset_store, client,
+                                  log=log, read_only=bool(read_only))
 
     summary = None
     if owns_sync:
@@ -366,7 +496,7 @@ def complete(prepared, log=lambda msg: None):
 
     Returns the initial reconcile summary (None when riding along/offline).
     """
-    global _active_store, _worker, _lock, _activating
+    global _active_store, _worker, _lock, _activating, _prior_write_store
     _activating = False
     store, lock = prepared["store"], prepared["lock"]
     if _active_store is not None:            # lost a race; keep the winner
@@ -388,9 +518,16 @@ def complete(prepared, log=lambda msg: None):
         log("another FreeCAD instance is syncing this mirror — riding along "
             "(reads and writes work; it reconciles for both)")
 
-    camassets.cam_assets.register_store(store)      # replaces "local"
+    # legacy: replaces "local"; multistore: adds "loobric"
+    camassets.cam_assets.register_store(store)
     _active_store = store
     _lock = lock
+    if isinstance(store, MultistoreLoobricAssetStore):
+        # registered under "loobric" above (not a replacement); the search
+        # order and the write store make the native UI use it
+        from Path import Preferences
+        _prior_write_store = multistore.activate_preferences(Preferences)
+        _announce_all(store, "created")
     _set_state(status="idle", read_only=store.read_only, owns_sync=owns_sync,
                held=len(summary["held"]) if summary else 0,
                last_summary=summary)
@@ -399,8 +536,11 @@ def complete(prepared, log=lambda msg: None):
             store._base_dir, available_shapes(), log=log):
         pass                                        # logged by missing_shapes
 
-    log("Loobric asset store active%s — FreeCAD's tool library is now "
-        "served from the server mirror at %s"
+    log(("Loobric asset store active%s — store 'loobric' is first in the "
+         "search order and is the write store; mirror: %s"
+         if isinstance(store, MultistoreLoobricAssetStore) else
+         "Loobric asset store active%s — FreeCAD's tool library is now "
+         "served from the server mirror at %s")
         % (" (read-only key)" if store.read_only else "", store._base_dir))
     return summary
 
@@ -430,12 +570,20 @@ def deactivate(log=lambda msg: None):
     if _lock is not None:
         _lock.release()
         _lock = None
-    camassets.cam_assets.register_store(camassets.user_asset_store)
+    if isinstance(_active_store, MultistoreLoobricAssetStore):
+        restore_preferences()
+        camassets.cam_assets.stores.pop(multistore.STORE_NAME, None)
+        _announce_all(_active_store, "deleted")
+        message = ("Loobric asset store deactivated — the search order and "
+                   "the write store are restored")
+    else:
+        camassets.cam_assets.register_store(camassets.user_asset_store)
+        message = ("Loobric asset store deactivated — FreeCAD's own local "
+                   "tool directory is back")
     _active_store = None
     _set_state(status="inactive", held=0, read_only=False, owns_sync=True,
                last_summary=None)
-    log("Loobric asset store deactivated — FreeCAD's own local tool "
-        "directory is back")
+    log(message)
 
 
 def refresh(log=lambda msg: None):
